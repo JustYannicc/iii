@@ -22,7 +22,7 @@ The generated [CLI reference](../cli-reference/index) publishes the same surface
 | `iii call` (aliases `iii trigger`, `iii t`) | Call a registered function on a running engine.                                                     |
 | `iii project`                               | Scaffold projects and generate Docker assets.                                                       |
 | `iii registry`                              | Sign in to a worker registry, so Compose can install private workers.                               |
-| `iii build`                                 | Build and publish the `path://` containers of a compose file as private bundles.                    |
+| `iii build`                                 | Build and publish the `path://` containers of a compose file as private bundles and binaries.       |
 | `iii cloud`                                 | Sign in to iii cloud (`login`, `logout`, `whoami`) and deploy (`deploy`).                           |
 | `iii update`                                | Update iii.                                                                                         |
 
@@ -43,7 +43,7 @@ iii compose --namespace dev --up --file worker-compose.yaml
 
 `iii cloud deploy` sends the code of the folder it runs in (`--dir <path>` for another one), and iii cloud deploys it. It sends the folder's files except `.git/`, `.iii/` and what its `.gitignore` files or a `.iiicloudignore` at its root (gitignore syntax) leave out, at most 100 MB packed. iii cloud keeps code it receives for 24 hours: that is the time to approve a deployment that waits for you. With `--commit <sha>`, iii cloud deploys that commit of the project's GitHub repository instead, and nothing is sent. A project without a repository deploys only code that was sent. In a CI, the run that asks for the deployment goes with it (GitHub Actions, GitLab CI, Bitbucket Pipelines, Jenkins, Azure DevOps or another), and the console shows it. An API key names its own environment, so `--env` is not needed with one; with a session, pass `--env <name>`.
 
-`iii build --publish` publishes each `path://` container as a private registry worker (with the key `registry login` saves, or `REGISTRY_API_KEY`). `iii cloud deploy` then sends the compose file and lock it wrote to `.iii/cloud/` in place of the project's own (not with `--commit`, which sends nothing). `--wait` follows the deployment until it ends, for at most `--timeout` (`30m` by default), and `--json` prints the result on stdout and the progress lines on stderr. See [Deployment](./deployment#iii-cloud-deployments).
+`iii build --publish` publishes each `path://` container as a private registry worker: Node and Python as bundles, Rust and Go as binaries compiled for `--target` (`x86_64-unknown-linux-musl` by default; for Rust, run `rustup target add x86_64-unknown-linux-musl` first). It signs in with the key `registry login` saves, or `REGISTRY_API_KEY`. `iii cloud deploy` then sends the compose file and lock it wrote to `.iii/cloud/` in place of the project's own (not with `--commit`, which sends nothing). `--wait` follows the deployment until it ends, for at most `--timeout` (`30m` by default), and `--json` prints the result on stdout and the progress lines on stderr. See [Deployment](./deployment#iii-cloud-deployments).
 
 Exit codes:
 

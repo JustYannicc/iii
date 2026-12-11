@@ -62,7 +62,7 @@ use crate::{
     },
     reporter::{CaptureMask, Gate, PendingItem, STATS_INTERVAL},
     streams::StreamGuard,
-    types::RemoteFunctionHandlerWithMetadata,
+    types::{RemoteFunctionHandlerWithMetadata, TracePayloads},
 };
 
 /// What running a handler produced.
@@ -95,10 +95,20 @@ fn trace_payloads_enabled() -> bool {
         .unwrap_or(false)
 }
 
+/// Whether the function records this call's payloads, by its input: yes
+/// without a say of its own; a panic in its say is a no.
+fn function_records(trace_payloads: Option<&TracePayloads>, input: &Value) -> bool {
+    trace_payloads.is_none_or(|record| {
+        std::panic::catch_unwind(AssertUnwindSafe(|| record(input))).unwrap_or(false)
+    })
+}
+
 /// Runs `handler` inside an `execute <fn>` span (a child of `parent_cx`) with
 /// `ctx` as the current invocation, `local_depth` local calls deep. A panic
 /// in the handler becomes an error. The streams in an `answered` result get
-/// their pipes before the handler's own streams are settled.
+/// their pipes before the handler's own streams are settled. The call's
+/// input and output are recorded on the span unless the process or the
+/// function's `trace_payloads` says no.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn execute(
     client: &IIIClient,
@@ -109,6 +119,7 @@ pub(crate) async fn execute(
     mut ctx: InvocationCtx,
     local_depth: u32,
     answered: bool,
+    trace_payloads: Option<&TracePayloads>,
 ) -> Executed {
     use iii_helpers::observability::opentelemetry::KeyValue;
     use iii_helpers::observability::opentelemetry::trace::{
@@ -154,7 +165,9 @@ pub(crate) async fn execute(
         streams: Some(streams.clone()),
     });
 
-    let trace_payloads = otel_cx.span().is_recording() && trace_payloads_enabled();
+    let trace_payloads = otel_cx.span().is_recording()
+        && trace_payloads_enabled()
+        && function_records(trace_payloads, &data);
     let payload_max_bytes = if trace_payloads {
         iii_helpers::observability::resolve_max_bytes_from_env()
     } else {
@@ -790,6 +803,7 @@ impl IIIClient {
                 ctx,
                 local_depth,
                 answered,
+                entry.trace_payloads(),
             )
             .await;
             if local {
@@ -831,6 +845,7 @@ impl IIIClient {
             ctx,
             local_depth,
             answered,
+            entry.trace_payloads(),
         )
         .await;
         let elapsed = started.elapsed();
@@ -1766,5 +1781,20 @@ mod tests {
         let set = set.without(&complete).expect("held");
         assert!(!built(&set, true) && !built(&set, false));
         assert!(!set.roots.caller && set.reads(true).input);
+    }
+
+    /// Without a say of its own a function records every call's payloads;
+    /// with one, those of the inputs it admits; a panic in it records none.
+    #[test]
+    fn a_function_records_the_payloads_its_say_admits() {
+        let input = json!({ "db": "private" });
+        assert!(function_records(None, &input));
+        let never: TracePayloads = Arc::new(|_: &Value| false);
+        assert!(!function_records(Some(&never), &input));
+        let by_db: TracePayloads = Arc::new(|input: &Value| input["db"] != "private");
+        assert!(!function_records(Some(&by_db), &input));
+        assert!(function_records(Some(&by_db), &json!({ "db": "public" })));
+        let panics: TracePayloads = Arc::new(|_: &Value| panic!("a say that panics"));
+        assert!(!function_records(Some(&panics), &input));
     }
 }

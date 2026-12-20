@@ -5,6 +5,7 @@ import dev.iii.sdk.ffi.FunctionHandler
 import dev.iii.sdk.ffi.FunctionOptions
 import dev.iii.sdk.ffi.FunctionRegistration
 import dev.iii.sdk.ffi.IiiException
+import dev.iii.sdk.ffi.InvocationGuard
 import dev.iii.sdk.ffi.Invocation
 import dev.iii.sdk.ffi.ObserveOptions
 import dev.iii.sdk.ffi.ObserveSource
@@ -124,12 +125,21 @@ val IiiException.code: String?
             else -> null
         }
 
-/** Registers a function that takes and returns JSON text. */
+/**
+ * Registers a function that takes and returns JSON text.
+ *
+ * @param guard asked before every call, whoever makes it; the handler runs only when it lets the
+ *   call through. See [Worker.functionGuard].
+ * @param guardFacts JSON the function states about its calls, for the guard, such as
+ *   `{"effect": "send"}`.
+ */
 fun Worker.register(
     functionId: String,
     description: String? = null,
     requestFormat: String? = null,
     responseFormat: String? = null,
+    guard: InvocationGuard? = null,
+    guardFacts: String? = null,
     handler: suspend (Invocation) -> String,
 ): FunctionRegistration =
     registerFunction(
@@ -138,6 +148,8 @@ fun Worker.register(
             description = description,
             requestFormat = requestFormat,
             responseFormat = responseFormat,
+            guard = guard,
+            guardFacts = guardFacts,
         ),
         LambdaHandler(handler),
     )
@@ -148,9 +160,11 @@ inline fun <reified I, reified O> Worker.registerTyped(
     description: String? = null,
     requestFormat: String? = null,
     responseFormat: String? = null,
+    guard: InvocationGuard? = null,
+    guardFacts: String? = null,
     noinline handler: suspend (I, Invocation) -> O,
 ): FunctionRegistration =
-    register(functionId, description, requestFormat, responseFormat) { invocation ->
+    register(functionId, description, requestFormat, responseFormat, guard, guardFacts) { invocation ->
         val input = jsonOrFail { III.json.decodeFromString<I>(invocation.payload()) }
         val output = handler(input, invocation)
         jsonOrFail { III.json.encodeToString(output) }

@@ -250,6 +250,40 @@ class EngineTest {
     }
 
     @Test
+    fun aGuardDecidesWhetherTheHandlerRuns() = engine {
+        val rules = connect("kotlin-rules")
+        val host = connect("kotlin-host")
+        val caller = connect("kotlin-caller")
+        val decide = id("decide")
+        val send = id("send")
+        // A stand-in for rules::decide: refuses mail to "blocked", lets the rest through.
+        rules.register(decide) { invocation ->
+            val question = III.json.parseToJsonElement(invocation.payload()).jsonObject
+            val input = question["input"]!!.jsonObject
+            assertEquals(JsonPrimitive("[REDACTED]"), input["token"])
+            if (input["to"] == JsonPrimitive("blocked")) {
+                """{"decision":"deny","reason":"blocked is blocked","evaluated":[]}"""
+            } else {
+                """{"decision":"continue","reason":"fine","evaluated":[]}"""
+            }
+        }
+        waitForFunction(host, decide)
+        host.register(send, guard = host.functionGuard(decide, null, null), guardFacts = """{"effect":"send"}""") { it.payload() }
+        waitForFunction(caller, send)
+
+        val sent = caller.call<Map<String, String>, Map<String, String>>(send, mapOf("to" to "ok", "token" to "t"))
+        assertEquals("ok", sent["to"])
+        val error =
+            assertFailsWith<IiiException> {
+                caller.call<Map<String, String>, Map<String, String>>(send, mapOf("to" to "blocked", "token" to "t"))
+            }
+        assertEquals("denied", error.code)
+        rules.shutdown()
+        host.shutdown()
+        caller.shutdown()
+    }
+
+    @Test
     fun aCallFromAHandlerNamesItsCaller() = engine {
         val host = connect("kotlin-host")
         val inner = id("inner")

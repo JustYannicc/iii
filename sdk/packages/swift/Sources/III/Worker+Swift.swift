@@ -58,12 +58,20 @@ public extension Worker {
     }
 
     /// Registers a function that takes and returns JSON text.
+    ///
+    /// - Parameters:
+    ///   - guard: Asked before every call, whoever makes it; the handler runs
+    ///     only when it lets the call through. See `functionGuard`.
+    ///   - guardFacts: JSON the function states about its calls, for the
+    ///     guard, such as `{"effect": "send"}`.
     @discardableResult
     func register(
         _ functionId: String,
         description: String? = nil,
         requestFormat: String? = nil,
         responseFormat: String? = nil,
+        guard: InvocationGuard? = nil,
+        guardFacts: String? = nil,
         handler: @escaping @Sendable (Invocation) async throws -> String
     ) throws -> FunctionRegistration {
         try registerFunction(
@@ -71,7 +79,9 @@ public extension Worker {
             options: FunctionOptions(
                 description: description,
                 requestFormat: requestFormat,
-                responseFormat: responseFormat
+                responseFormat: responseFormat,
+                guard: `guard`,
+                guardFacts: guardFacts
             ),
             handler: ClosureHandler(body: handler)
         )
@@ -84,13 +94,17 @@ public extension Worker {
         description: String? = nil,
         requestFormat: String? = nil,
         responseFormat: String? = nil,
+        guard: InvocationGuard? = nil,
+        guardFacts: String? = nil,
         handler: @escaping @Sendable (Input, Invocation) async throws -> Output
     ) throws -> FunctionRegistration {
         try register(
             functionId,
             description: description,
             requestFormat: requestFormat,
-            responseFormat: responseFormat
+            responseFormat: responseFormat,
+            guard: `guard`,
+            guardFacts: guardFacts
         ) { invocation in
             let input = try JSON.decode(Input.self, from: invocation.payload())
             return try JSON.encode(try await handler(input, invocation))

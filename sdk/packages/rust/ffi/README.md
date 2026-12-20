@@ -16,10 +16,11 @@ Everything a worker does (connecting, reconnecting with backoff, registering its
 
 | Object | What it does |
 | --- | --- |
-| `Worker` | `connect(url, options)`, `registerFunction`, `call`, `callVoid`, `enqueue`, `observe`, `pipe`, `streamReader`, `streamWriter`, `connectionState`, `waitUntilRegistered`, `shutdown` |
+| `Worker` | `connect(url, options)`, `registerFunction`, `call`, `callVoid`, `enqueue`, `observe`, `pipe`, `streamReader`, `streamWriter`, `functionGuard`, `connectionState`, `waitUntilRegistered`, `shutdown` |
 | `Invocation` | One call of a registered function: `payload`, `metadata`, `functionId`, `invocationId`, `caller` |
 | `Observer` | `id`, `state`, `reason`, `fires`, `ready`, `onStateChange` (returns an `ObserverSubscription`), `dispose` |
 | `StreamPipe`, `StreamReader`, `StreamWriter` | A pipe from the engine and its two ends: `next`, `readAll`, `cancel`; `write`, `writeText`, `finish`, `abort`, `keepOpen`; `toJson` (the ref a payload carries) |
+| `InvocationGuard` | Asked before each call of a function registered with it, with credentials redacted and stream refs hidden; `Worker.functionGuard` builds one that asks an engine function |
 | `IiiError` | `Remote { code, detail }`, `Stream { code, detail }`, `NotConnected`, `RegistrationRejected`, `Json`, `Other` |
 
 Names that differ from the Rust SDK, and why:

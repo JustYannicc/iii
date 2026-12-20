@@ -51,6 +51,7 @@ let reply: Reply = try await worker.call("my-app::greet", Greeting(name: "iii"))
 | Queue | `try await worker.enqueue(functionId:payload:queue:options:)` |
 | Subscribe to an event | `try worker.observe(id, filters:capture:target:)` |
 | Stream bytes | `try await worker.pipe()`, `worker.reader(for:)`, `worker.writer(for:)` |
+| Guard a function | `worker.register(id, guard: worker.functionGuard(...))` |
 | Connection | `worker.connectionState()`, `await worker.shutdown()` |
 
 ### Namespaces
@@ -106,6 +107,20 @@ Every failure is an `IiiError`, a payload or result that does not encode or deco
 ### Calls from a handler
 
 A call made inside a handler names that handler as its caller, as in every SDK: the helpers take the running handler's invocation (`Invocation.current`) unless `within:` names another. The engine's loop guard then sees the chain.
+
+### Guards
+
+A function that sends, deletes or pays for something can ask an engine function first, whoever calls it:
+
+```swift
+try worker.register(
+    "mail::send",
+    guard: worker.functionGuard(functionId: "policy::decide", namespace: "default", timeoutMs: 2000),
+    guardFacts: #"{"effect": "send"}"#
+) { (mail: Mail, _) in ... }
+```
+
+The guard function receives `{ function, namespace, input, caller: { worker_id, worker, function, observer }, facts, metadata }`. Only `caller.worker_id` is the engine's word: `caller.worker` is the name the calling worker declared, unique only within its namespace, and `caller.function` is what its SDK asserts, with credentials redacted (the engine's rule for keys, auth header values, credentials in URLs) and stream refs replaced by `{"stream": "read"}`, and answers `{ decision: "continue" | "deny" | "hold", reason }`. `deny` refuses the call with code `denied`, `hold` with `held`; a guard function that is missing, slow or unreadable refuses it with `rules_unavailable`. Any `InvocationGuard` of your own works too.
 
 ## Apps
 

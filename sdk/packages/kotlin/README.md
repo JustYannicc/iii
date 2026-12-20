@@ -58,6 +58,7 @@ val reply = worker.call<Greeting, Reply>("my-phone::greet", Greeting("iii"))
 | Queue | `worker.enqueue(functionId, payload, queue, options)` |
 | Subscribe to an event | `worker.observe(id, target, filters = ..., capture = listOf(Capture.INPUT))` |
 | Stream bytes | `worker.pipe()`, `worker.reader(ref)`, `worker.writer(ref)` |
+| Guard a function | `worker.register(id, guard = worker.functionGuard(...))` |
 | Connection | `worker.connectionState()`, `worker.shutdown()` |
 
 ### Namespaces
@@ -110,6 +111,20 @@ Every failure is an `IiiException`, a payload or result that does not encode or 
 ### Calls from a handler
 
 A call made inside a handler names that handler as its caller, as in every SDK: the helpers take the running handler's invocation (`currentInvocation()`, a coroutine context element) unless `within` names another. The engine's loop guard then sees the chain.
+
+### Guards
+
+A function that sends, deletes or pays for something can ask an engine function first, whoever calls it:
+
+```kotlin
+worker.registerTyped<Sms, Sent>(
+    "sms::send",
+    guard = worker.functionGuard("policy::decide", "default", 2000u),
+    guardFacts = """{"effect": "send"}""",
+) { sms, _ -> ... }
+```
+
+The guard function receives `{ function, namespace, input, caller: { worker_id, worker, function, observer }, facts, metadata }`. Only `caller.worker_id` is the engine's word: `caller.worker` is the name the calling worker declared, unique only within its namespace, and `caller.function` is what its SDK asserts, with credentials redacted (the engine's rule for keys, auth header values, credentials in URLs) and stream refs replaced by `{"stream": "read"}`, and answers `{ decision: "continue" | "deny" | "hold", reason }`. `deny` refuses the call with code `denied`, `hold` with `held`; a guard function that is missing, slow or unreadable refuses it with `rules_unavailable`. Any `InvocationGuard` of your own works too.
 
 ## Apps
 

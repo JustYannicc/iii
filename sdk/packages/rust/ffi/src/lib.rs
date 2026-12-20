@@ -10,6 +10,7 @@ uniffi::setup_scaffolding!();
 
 mod client;
 mod error;
+mod guard;
 mod observe;
 mod streams;
 
@@ -18,6 +19,7 @@ pub use client::{
     Invocation, Worker, WorkerOptions,
 };
 pub use error::IiiError;
+pub use guard::{GuardedCall, InvocationGuard};
 pub use observe::{
     ObserveOptions, ObserveSource, Observer, ObserverReason, ObserverState, ObserverStateListener,
     ObserverSubscription,

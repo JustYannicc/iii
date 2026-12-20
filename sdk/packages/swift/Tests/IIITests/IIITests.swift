@@ -218,6 +218,42 @@ struct Engine {
         #expect(String(decoding: received, as: UTF8.self) == "abc")
     }
 
+    @Test func aGuardDecidesWhetherTheHandlerRuns() async throws {
+        let rules = try await connect("swift-rules")
+        let host = try await connect("swift-host")
+        let caller = try await connect("swift-caller")
+        defer { Task { await rules.shutdown(); await host.shutdown(); await caller.shutdown() } }
+        let decide = id("decide")
+        let send = id("send")
+        // A stand-in for rules::decide: refuses mail to "blocked", lets the rest through.
+        try rules.register(decide) { invocation in
+            let question = try JSONSerialization.jsonObject(with: Data(invocation.payload().utf8)) as? [String: Any]
+            let input = question?["input"] as? [String: Any]
+            #expect(input?["token"] as? String == "[REDACTED]")
+            #expect((question?["facts"] as? [String: String]) == ["effect": "send"])
+            return input?["to"] as? String == "blocked"
+                ? #"{"decision":"deny","reason":"blocked is blocked","evaluated":[]}"#
+                : #"{"decision":"continue","reason":"fine","evaluated":[]}"#
+        }
+        try await waitForFunction(host, decide)
+        try host.register(send, guard: host.functionGuard(functionId: decide, namespace: nil, timeoutMs: nil),
+                          guardFacts: #"{"effect":"send"}"#) { invocation in invocation.payload() }
+        try await waitForFunction(caller, send)
+
+        let sent: [String: String] = try await caller.call(send, ["to": "ok", "token": "t"])
+        #expect(sent["to"] == "ok")
+        await #expect {
+            let _: [String: String] = try await caller.call(send, ["to": "blocked", "token": "t"])
+        } throws: { ($0 as? IiiError)?.code == "denied" }
+
+        let unguardable = id("unguardable")
+        try host.register(unguardable, guard: host.functionGuard(functionId: id("missing"), namespace: nil, timeoutMs: 500)) { _ in "null" }
+        try await waitForFunction(caller, unguardable)
+        await #expect {
+            let _: EmptyPayload? = try await caller.call(unguardable, EmptyPayload())
+        } throws: { ($0 as? IiiError)?.code == "rules_unavailable" }
+    }
+
     @Test func aCallFromAHandlerNamesItsCaller() async throws {
         let host = try await connect("swift-host")
         defer { Task { await host.shutdown() } }

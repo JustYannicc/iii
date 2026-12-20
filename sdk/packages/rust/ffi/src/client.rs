@@ -12,6 +12,7 @@ use iii_sdk::{
 use serde_json::Value;
 
 use crate::error::{IiiError, parse};
+use crate::guard::{self, InvocationGuard, guarded_call};
 use crate::observe::{self, ObserveOptions, ObserveSource, Observer};
 use crate::streams::{StreamPipe, StreamReader, StreamWriter};
 
@@ -40,8 +41,9 @@ pub struct WorkerOptions {
     pub runtime: Option<String>,
 }
 
-/// A function's description for the engine, the console and agents.
-#[derive(Debug, Clone, Default, uniffi::Record)]
+/// A function's description for the engine, the console and agents, and
+/// its guard.
+#[derive(Clone, Default, uniffi::Record)]
 pub struct FunctionOptions {
     #[uniffi(default)]
     pub description: Option<String>,
@@ -54,6 +56,15 @@ pub struct FunctionOptions {
     /// JSON metadata.
     #[uniffi(default)]
     pub metadata: Option<String>,
+    /// Asked before every call of the function, whoever makes it: the
+    /// handler runs only when it lets the call through. Give one to a
+    /// function that sends, deletes or pays for something.
+    #[uniffi(default)]
+    pub guard: Option<Arc<dyn InvocationGuard>>,
+    /// JSON the function states about its calls, passed to the guard as
+    /// `facts`, such as `{"effect": "send"}`.
+    #[uniffi(default)]
+    pub guard_facts: Option<String>,
 }
 
 /// How a call is made.
@@ -194,6 +205,8 @@ pub struct Worker {
     /// The ids registered and not unregistered: the Rust SDK panics on a
     /// second registration of one, so it is refused here first.
     registered: Arc<Mutex<HashSet<String>>>,
+    /// The client its function guards ask with, emptied on `shutdown`.
+    guard_client: Arc<Mutex<Option<IIIClient>>>,
 }
 
 #[uniffi::export(async_runtime = "tokio")]
@@ -236,6 +249,7 @@ impl Worker {
             },
         );
         Ok(Arc::new(Self {
+            guard_client: Arc::new(Mutex::new(Some(client.clone()))),
             client,
             registered: Arc::default(),
         }))
@@ -266,11 +280,42 @@ impl Worker {
                 ),
             });
         }
+        if let Some(facts) = &options.guard_facts {
+            if options.guard.is_none() {
+                return Err(IiiError::Other {
+                    detail: format!(
+                        "{function_id}: guard_facts are only read by a guard, and none is given"
+                    ),
+                });
+            }
+            parse(facts)?;
+        }
+        let namespace = self
+            .client
+            .namespace()
+            .unwrap_or_else(|| "default".to_string());
+        let guard = options
+            .guard
+            .map(|guard| (guard, options.guard_facts, namespace));
+        let id = function_id.clone();
         let mut registration =
             RegisterFunction::new_async(move |payload: Value, metadata: Option<Value>| {
                 let handler = handler.clone();
+                let guard = guard.clone();
+                let id = id.clone();
                 async move {
                     let context = iii_sdk::current_invocation();
+                    if let Some((guard, facts, namespace)) = guard {
+                        let call = guarded_call(
+                            id,
+                            namespace,
+                            &payload,
+                            metadata.as_ref(),
+                            context.as_ref(),
+                            facts,
+                        );
+                        guard.check(call).await?;
+                    }
                     let invocation = Arc::new(Invocation {
                         payload: payload.to_string(),
                         metadata: metadata.map(|metadata| metadata.to_string()),
@@ -317,6 +362,27 @@ impl Worker {
             registered: self.registered.clone(),
             unregistered: Default::default(),
         }))
+    }
+
+    /// A guard that asks `function_id` (in `namespace`, absent: this
+    /// worker's) before each call of a function registered with it:
+    /// `{ function, namespace, input, caller, facts, metadata? }`, answered with
+    /// `{ decision: continue | deny | hold, reason }`. `deny` refuses the call
+    /// with code `denied`, `hold` with `held`; no answer within `timeout_ms`
+    /// (absent: 2 s), or one it cannot read, refuses with
+    /// `rules_unavailable`.
+    pub fn function_guard(
+        &self,
+        function_id: String,
+        namespace: Option<String>,
+        timeout_ms: Option<u64>,
+    ) -> Arc<dyn InvocationGuard> {
+        guard::function_guard(
+            self.guard_client.clone(),
+            function_id,
+            namespace,
+            timeout_ms,
+        )
     }
 
     /// Calls a function and returns its JSON result.
@@ -420,6 +486,10 @@ impl Worker {
     /// worker under the same name may briefly meet the old one, which the
     /// engine then refuses with `WORKER_NAMESPACE_CONFLICT`.
     pub async fn shutdown(&self) {
+        self.guard_client
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
         self.client.shutdown_async().await;
     }
 }

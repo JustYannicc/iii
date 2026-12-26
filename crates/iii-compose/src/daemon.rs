@@ -2950,16 +2950,15 @@ impl Daemon {
     /// Marks an engine update as running, or no longer; `false` when one already was. No longer
     /// running, it forgets the update's operation.
     pub(crate) fn set_engine_update_running(&self, running: bool) -> bool {
-        let changed = self
-            .engine_update_running
-            .send_if_modified(|state| std::mem::replace(state, running) != running);
+        // First, since the next update can start and name its own as soon as the flag is down.
         if !running {
             *self
                 .engine_update_operation
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         }
-        changed
+        self.engine_update_running
+            .send_if_modified(|state| std::mem::replace(state, running) != running)
     }
 
     /// Names the running engine update's operation, which the refusals name from now on.

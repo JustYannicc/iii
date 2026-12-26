@@ -270,9 +270,10 @@ iii call compose::operations
 When both are empty, no `up`, `down`, `restart`, `add`, `update`, `remove`, `build`, or
 `engine-update` is changing a project. What Compose does on its own is in neither list: restarting a
 crashed worker, stopping what an earlier daemon left behind, `post_run` scripts that still run, and
-the shutdown of a daemon that `compose::stop` or a signal already ended. A change can begin right
-after the answer, one that waited for another or an engine update that is just being accepted
-included, so ask twice when it matters. `compose::stop` does not ask: it stops what runs.
+the shutdown of a daemon that `compose::stop` or a signal already ended. A change can begin while
+the call answers or right after, one that waited for another or an engine update that is just being
+accepted included, so ask twice when it matters. Asking keeps nobody from starting one, and
+`compose::stop` does not ask: it stops what runs.
 
 ### Starting a project
 

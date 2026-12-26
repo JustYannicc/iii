@@ -1,0 +1,71 @@
+name: Trace continuity proof
+on:
+  push:
+    branches: [proof/2936-trace-continuity]
+permissions:
+  contents: read
+jobs:
+  node:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: pnpm/action-setup@v4
+        with: { run_install: false }
+      - uses: actions/setup-node@v4
+        with: { node-version: "20", cache: pnpm }
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @iii-dev/observability build && pnpm --filter @iii-dev/helpers build
+      - run: pnpm --filter iii-sdk exec tsc --noEmit
+      - run: pnpm exec biome check sdk/packages/node/iii/src/iii.ts sdk/packages/node/iii/tests/trace-continuity.test.ts sdk/packages/node/iii/tests/trace-continuity-e2e.test.ts sdk/fixtures/trace-context
+      - name: Released engine 0.28.1
+        run: |
+          base=https://github.com/iii-hq/iii/releases/download/iii/v0.28.1/iii-x86_64-unknown-linux-gnu
+          curl -fsSLO $base.tar.gz && curl -fsSLO $base.sha256
+          echo "$(grep -oE '[0-9a-f]{64}' iii-x86_64-unknown-linux-gnu.sha256 | head -1)  iii-x86_64-unknown-linux-gnu.tar.gz" | sha256sum -c -
+          tar xzf iii-x86_64-unknown-linux-gnu.tar.gz && chmod +x ./iii && ./iii --version
+          bash scripts/start-iii.sh --config sdk/fixtures/config-test.yaml --port 49199
+          bash scripts/start-iii.sh --config sdk/fixtures/config-bridge-backend.yaml --port 49198 --pid-file /tmp/iii-backend.pid --log-file /tmp/iii-backend.log
+          bash scripts/start-iii.sh --config sdk/fixtures/config-bridge.yaml --port 49197 --pid-file /tmp/iii-bridge.pid --log-file /tmp/iii-bridge.log
+      - name: Trace tests
+        env: { III_URL: "ws://localhost:49199", III_HTTP_URL: "http://localhost:3199" }
+        run: pnpm --filter iii-sdk exec vitest run --reporter=verbose tests/trace-continuity
+      - name: The engine test, 20 times
+        env: { III_URL: "ws://localhost:49199", III_HTTP_URL: "http://localhost:3199" }
+        run: for i in $(seq 20); do pnpm --filter iii-sdk exec vitest run tests/trace-continuity-e2e.test.ts || exit 1; done
+      - name: All Node SDK tests
+        env: { III_URL: "ws://localhost:49199", III_HTTP_URL: "http://localhost:3199" }
+        run: pnpm --filter iii-sdk test
+      - name: Without the change, the engine test must fail on the trace ids
+        env: { III_URL: "ws://localhost:49199", III_HTTP_URL: "http://localhost:3199" }
+        run: |
+          git checkout 36341ddfdede10d96ba3bc076eb6f40a21813100 -- sdk/packages/node/iii/src
+          if pnpm --filter iii-sdk exec vitest run tests/trace-continuity-e2e.test.ts > /tmp/control.log 2>&1; then cat /tmp/control.log; echo "control passed, so the test proves nothing"; exit 1; fi
+          cat /tmp/control.log; grep -q 0af7651916cd43dd8448eb211c80319c /tmp/control.log
+      - if: failure()
+        run: tail -100 /tmp/iii-engine.log
+  rust:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test --locked -p iii-helpers --test traceparent_vectors
+  python:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - working-directory: sdk/packages/python/iii
+        run: uv sync --extra dev && uv run pytest -q tests/test_traceparent_vectors.py tests/test_context_propagation.py tests/test_observe_local_span.py tests/test_trace_payloads.py
+  go:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version: "1.25", cache-dependency-path: sdk/packages/go/iii/go.sum }
+      - working-directory: sdk/packages/go/iii
+        run: test -z "$(gofmt -l trace_vectors_test.go)" && go vet . && go test -race -run 'Traceparent|Otel' .

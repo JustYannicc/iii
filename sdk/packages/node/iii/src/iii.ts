@@ -1843,7 +1843,10 @@ class Sdk implements IIIClient {
     for (const wake of [...this.localWaiters]) wake()
   }
 
-  /** Waits while {@link localDispatchOf} says so, for `ms` at most; whether the call may run in-process then. */
+  /**
+   * Waits while {@link localDispatchOf} says so, for `ms` at most; whether the
+   * call may run in-process then. Throws when the worker stopped meanwhile.
+   */
   private async localDispatchDecided(observe: FunctionObservers, ms: number): Promise<boolean> {
     const until = performance.now() + ms
     for (;;) {
@@ -1859,6 +1862,9 @@ class Sdk implements IIIClient {
         const timer = setTimeout(wake, left)
         this.localWaiters.add(wake)
       })
+      // It ends as the calls that wait for a result do.
+      if (this.fatalError) throw this.fatalError
+      if (this.isShuttingDown) throw new Error('iii is shutting down')
     }
   }
 

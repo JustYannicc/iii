@@ -182,7 +182,11 @@ func TestCallsWaitForTheNewConnectionToConfirmAFunction(t *testing.T) {
 				t.Error(err)
 			}
 		}},
-		{name: "disconnected", want: `"local"`, answer: func(s setup) { close(s.fe.takeOffline(s.c)) }},
+		{name: "disconnected", want: `"local"`, answer: func(s setup) {
+			// offline until the call has ended: a new connection would make it wait again
+			gate := s.fe.takeOffline(s.c)
+			s.fe.t.Cleanup(func() { close(gate) })
+		}},
 		{name: "silence", timeout: 3 * time.Second, want: `"remote"`, answer: func(setup) {}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -248,6 +252,57 @@ func TestCallsWaitForTheNewConnectionToConfirmAFunction(t *testing.T) {
 	}
 }
 
+// A worker that stopped for good runs nothing: the calls that still wait end as those that
+// wait for a result do.
+func TestWaitingCallsFailWhenTheWorkerStops(t *testing.T) {
+	const id = "again::fn"
+	for _, tc := range []struct {
+		name string
+		stop func(fe *fakeEngine, c *Client)
+		want func(c *Client) error
+	}{
+		{"closed", func(_ *fakeEngine, c *Client) { _ = c.Close() }, func(*Client) error { return ErrNotConnected }},
+		{"rejected", func(fe *fakeEngine, _ *Client) {
+			fe.send(&RegistrationRejectedMessage{Code: "WORKER_NAMESPACE_CONFLICT", Namespace: "default", WorkerName: "observe-test", OwnerWorkerID: "other"})
+		}, (*Client).FatalError},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fe := newFakeEngine(t)
+			c := fe.client()
+			var ran atomic.Bool
+			registerLocal(t, c, id, func(context.Context, json.RawMessage) (any, error) {
+				ran.Store(true)
+				return nil, nil
+			})
+			fe.mu.Lock()
+			fe.confirm = false
+			fe.mu.Unlock()
+			epoch := c.currentEpoch()
+			fe.m.closeActiveConnection()
+			waitUntil(t, "the reconnect", func() bool { return c.currentEpoch() > epoch && c.registeredNow() })
+
+			done := make(chan error, 1)
+			go func() {
+				_, err := c.Call(context.Background(), CallRequest{FunctionID: id})
+				done <- err
+			}()
+			time.Sleep(100 * time.Millisecond)
+			tc.stop(fe, c)
+			select {
+			case err := <-done:
+				if want := tc.want(c); err == nil || !errors.Is(err, want) {
+					t.Errorf("got %v, want %v", err, want)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("the call never ended")
+			}
+			if ran.Load() || invokeFrames(fe, id) != 0 {
+				t.Error("the call was made after the worker stopped")
+			}
+		})
+	}
+}
+
 // A void call that has to wait returns at once, and runs with the payload it was given.
 // A call whose ctx ends while it waits returns its error.
 func TestWaitingVoidCallReturnsAtOnce(t *testing.T) {
@@ -272,6 +327,13 @@ func TestWaitingVoidCallReturnsAtOnce(t *testing.T) {
 		t.Fatalf("void call: %v after %s", err, time.Since(started))
 	}
 	payload[5] = '2'
+	// What is not JSON is refused before the call waits, where the caller sees it.
+	for _, bad := range []CallRequest{{Payload: json.RawMessage(`{`)}, {Metadata: json.RawMessage(`{`)}} {
+		bad.FunctionID, bad.Action = "again::void", VoidAction()
+		if _, err := c.Call(ctx, bad); err == nil {
+			t.Errorf("accepted payload %q, metadata %q", bad.Payload, bad.Metadata)
+		}
+	}
 	cancel() // a void call outlives its caller's ctx
 	if _, err := c.Call(ctx, CallRequest{FunctionID: "again::void"}); !errors.Is(err, context.Canceled) {
 		t.Errorf("a call whose ctx is done: %v", err)

@@ -2965,7 +2965,7 @@ impl IIIClient {
     ) -> Result<Value, Error> {
         let target = self
             .decided_local_target(&req.function_id, namespace.as_deref(), deadline)
-            .await;
+            .await?;
         match target {
             LocalTarget::Here(handler, entry) => {
                 self.invoke_local(handler, entry, req, metadata, deadline)

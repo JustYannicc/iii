@@ -925,6 +925,10 @@ func (c *Client) Call(ctx context.Context, req CallRequest) (json.RawMessage, er
 			// handler's to close once it returned.
 			if wait != nil && !containsStream(req.payload()) {
 				if req.Action != nil && req.Action.Type == "void" {
+					// nobody reads an error once it waits in the background
+					if err := checkCallJSON(req); err != nil {
+						return nil, err
+					}
 					c.callOnceDecided(ctx, req, namespace, deadline)
 					return nil, nil
 				}

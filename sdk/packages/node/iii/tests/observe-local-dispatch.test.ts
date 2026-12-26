@@ -250,6 +250,31 @@ describe('a new connection decides local dispatch anew: calls wait for it', () =
     await expect(call).resolves.toBe(42)
   })
 
+  it.each([
+    ['the worker shuts down', 'iii is shutting down', () => sdk?.shutdown()],
+    [
+      'the engine rejects the worker for good',
+      'WORKER_NAMESPACE_CONFLICT',
+      (next: ReturnType<typeof fake.lastSocket>) =>
+        next.deliver({
+          type: 'registrationrejected',
+          code: 'WORKER_NAMESPACE_CONFLICT',
+          namespace: 'default',
+          worker_name: 'billing',
+          owner_worker_id: 'other',
+        }),
+    ],
+  ])('fails and runs nowhere when %s', async (_name, message, stop) => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const { sdk, next, handler } = await reconnected()
+    const call = expect(sdk.call({ function_id: 'math::double', payload: { n: 21 } })).rejects.toThrow(message)
+    await settle()
+    await stop(next)
+    await call
+    expect(handler).not.toHaveBeenCalled()
+    expect(invokes(next)).toHaveLength(0)
+  })
+
   it('goes to the engine when it stays silent for 5 s, and so do the calls after it', async () => {
     const { sdk, next, handler } = await reconnected()
     const call = () => sdk.call({ function_id: 'math::double', payload: { n: 21 }, timeoutMs: 60_000 })

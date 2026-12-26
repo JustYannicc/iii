@@ -104,7 +104,11 @@ func (m *mockEngine) handle(w http.ResponseWriter, r *http.Request) {
 	hold := m.hold
 	m.mu.Unlock()
 	if hold != nil {
-		<-hold
+		select {
+		case <-hold:
+		case <-r.Context().Done(): // the worker gave up: a failed test must not hang here
+			return
+		}
 	}
 
 	conn, err := websocket.Accept(w, r, nil)

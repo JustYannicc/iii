@@ -60,16 +60,21 @@ func (c *Client) localTarget(functionID, namespace string) (fn registeredFunctio
 const localWait = 5 * time.Second
 
 // decideLocal is localTarget once it has an answer, or a miss (the engine takes the
-// call) after half the time left to deadline or ctx's. It ends with an error when ctx is done or
-// the client is closed.
+// call) after half the time left to deadline or ctx's. It ends with an error when ctx is done, or
+// the client was closed or rejected for good: such a call runs nowhere.
 func (c *Client) decideLocal(ctx context.Context, functionID, namespace string, deadline time.Time) (registeredFunction, *callState, bool, error) {
 	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
 		deadline = d
 	}
 	until := time.Now().Add(time.Until(deadline) / 2)
+	late := false
 	for {
 		fn, st, wait, ok := c.localTarget(functionID, namespace)
-		if wait == nil {
+		// asked after it: a client that stops says so before its connection reads as gone
+		if err := c.callEnded(ctx); err != nil {
+			return registeredFunction{}, nil, false, err
+		}
+		if wait == nil || late {
 			return fn, st, ok, nil
 		}
 		c.mu.Lock()
@@ -79,17 +84,42 @@ func (c *Client) decideLocal(ctx context.Context, functionID, namespace string, 
 		select {
 		case <-wait:
 		case <-timer.C:
-			if !time.Now().Before(until) {
-				// both may be ready: a call whose ctx is done is not sent
-				return registeredFunction{}, nil, false, ctx.Err()
-			}
+			late = !time.Now().Before(until)
 		case <-ctx.Done():
-			return registeredFunction{}, nil, false, ctx.Err()
 		case <-c.shutdown:
-			return registeredFunction{}, nil, false, ErrNotConnected
 		}
 		timer.Stop()
 	}
+}
+
+// callEnded is why a call that waited is not made any more, nil when it still is.
+func (c *Client) callEnded(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := c.FatalError(); err != nil {
+		return err
+	}
+	select {
+	case <-c.shutdown:
+		return ErrNotConnected
+	default:
+		return nil
+	}
+}
+
+// checkCallJSON is the error the remote path gives for a payload or metadata that is not
+// JSON.
+func checkCallJSON(req CallRequest) error {
+	if data := req.payload(); data != nil && !json.Valid(data) {
+		_, err := json.Marshal(data)
+		return err
+	}
+	if len(req.Metadata) > 0 && !json.Valid(req.Metadata) {
+		_, err := json.Marshal(req.Metadata)
+		return err
+	}
+	return nil
 }
 
 // callOnceDecided makes a void call that waits for decideLocal in the background, with
@@ -140,12 +170,7 @@ func (c *Client) invokeLocal(ctx context.Context, fn registeredFunction, st *cal
 	if data == nil {
 		data = json.RawMessage("{}")
 	}
-	if !json.Valid(data) {
-		_, err := json.Marshal(data) // the error the remote path gives
-		return nil, err
-	}
-	if len(req.Metadata) > 0 && !json.Valid(req.Metadata) {
-		_, err := json.Marshal(req.Metadata)
+	if err := checkCallJSON(req); err != nil {
 		return nil, err
 	}
 	f := fn.observe

@@ -356,7 +356,10 @@ capture `caller` receive it too, and filters can read it:
 - **It turns local dispatch off.** A connection with a `caller_context` calls its own functions
   through the engine too, so that those calls carry the context. The message size limits apply to
   those calls, and they need the connection: a call made while it is down is sent on reconnect, and
-  fails with `function_not_found` when it arrives before the function is registered again.
+  fails with `function_not_found` when it arrives before the function is registered again. A worker
+  whose SDK is older than `caller_context` can still run such a call in-process, without a context,
+  just after a reconnect: when its connection before had none, and until the engine has confirmed
+  the function on the new one.
 - **It is for clients, not for workers that act for others.** Event sources, middleware, and queue
   workers call functions that someone else named, and each such call would carry their own context.
   Connect them without a `caller_context`.

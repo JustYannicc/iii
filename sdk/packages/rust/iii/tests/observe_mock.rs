@@ -2635,6 +2635,34 @@ async fn a_waiting_call_runs_here_when_the_connection_is_gone() {
     iii.shutdown_async().await;
 }
 
+/// A worker that stopped for good runs nothing: the calls that still wait
+/// fail at once.
+#[tokio::test]
+async fn a_waiting_call_fails_when_the_worker_stops() {
+    let mock = MockEngine::start().await;
+    let iii = worker(&mock, "owner");
+    let (_function, call, ran) = waiting_for_the_new_connection(&mock, &iii, 5_000).await;
+    iii.shutdown_async().await;
+    let failed = call.await.unwrap();
+    assert!(matches!(failed, Err(Error::NotConnected)), "{failed:?}");
+    assert_eq!(ran.load(Ordering::SeqCst), 0);
+
+    let mock = MockEngine::start().await;
+    let iii = worker(&mock, "owner");
+    let (_function, call, ran) = waiting_for_the_new_connection(&mock, &iii, 5_000).await;
+    mock.send_to_client(json!({
+        "type": "registrationrejected", "code": "WORKER_NAMESPACE_CONFLICT",
+        "namespace": "default", "worker_name": "owner", "owner_worker_id": "w2",
+    }));
+    let failed = call.await.unwrap();
+    assert!(
+        matches!(failed, Err(Error::RegistrationRejected { .. })),
+        "{failed:?}"
+    );
+    assert_eq!(ran.load(Ordering::SeqCst), 0);
+    iii.shutdown_async().await;
+}
+
 /// An engine says nothing when it does not allow a registration. A call goes
 /// to it after half its timeout, for itself alone; five seconds after the
 /// connection opened every call does, until the confirmation arrives after
@@ -2643,8 +2671,9 @@ async fn a_waiting_call_runs_here_when_the_connection_is_gone() {
 async fn calls_go_to_the_engine_when_the_new_connection_stays_silent() {
     let mock = MockEngine::start().await;
     let iii = worker(&mock, "owner");
-    let opened = Instant::now();
     let (_function, call, ran) = waiting_for_the_new_connection(&mock, &iii, 3_000).await;
+    // The new connection is a little older than this.
+    let reconnected = Instant::now();
     let long = tokio::spawn({
         let iii = iii.clone();
         async move { iii.call(CallRequest::new("again::f", json!("long"))).await }
@@ -2655,7 +2684,7 @@ async fn calls_go_to_the_engine_when_the_new_connection_stays_silent() {
     mock.wait_for(|m| m.iter().any(|m| m["data"] == "long"), WAIT * 2)
         .await;
     answered_by_the_engine(&mock, long, &ran).await;
-    assert!(opened.elapsed() > Duration::from_secs(4));
+    assert!(reconnected.elapsed() > Duration::from_secs(4));
     mock.clear();
     let started = Instant::now();
     let next = tokio::spawn({

@@ -36,7 +36,7 @@
 use std::{
     future::Future,
     panic::AssertUnwindSafe,
-    sync::Arc,
+    sync::{Arc, atomic::Ordering},
     time::{Duration, Instant},
 };
 
@@ -643,13 +643,15 @@ pub(crate) enum LocalTarget {
 
 impl IIIClient {
     /// [`local_target`](Self::local_target) once it is decided; `Undecided`
-    /// (the engine takes the call) after half the time left to `deadline`.
+    /// (the engine takes the call) after half the time left to `deadline`. An
+    /// error when the worker was shut down or rejected for good meanwhile:
+    /// such a call runs nowhere.
     pub(crate) async fn decided_local_target(
         &self,
         function_id: &str,
         namespace: Option<&str>,
         deadline: tokio::time::Instant,
-    ) -> LocalTarget {
+    ) -> Result<LocalTarget, Error> {
         let now = tokio::time::Instant::now();
         let until = now + deadline.saturating_duration_since(now) / 2;
         loop {
@@ -658,9 +660,17 @@ impl IIIClient {
             // Enabled before it asks, so no change is missed.
             changed.as_mut().enable();
             let target = self.local_target(function_id, namespace);
+            // Asked after it: a worker that stops says so before its
+            // connection reads as gone.
+            if let Some(error) = self.fatal_error() {
+                return Err(error);
+            }
+            if !self.inner.running.load(Ordering::SeqCst) {
+                return Err(Error::NotConnected);
+            }
             let now = tokio::time::Instant::now();
             if !matches!(target, LocalTarget::Undecided) || now >= until {
-                return target;
+                return Ok(target);
             }
             let confirmed_by = now + LOCAL_WAIT.saturating_sub(self.connected_for());
             let _ = tokio::time::timeout_at(until.min(confirmed_by), changed).await;

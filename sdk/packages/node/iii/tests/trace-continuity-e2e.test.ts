@@ -3,7 +3,7 @@ import { context, propagation, trace } from '@opentelemetry/api'
 import { AsyncLocalStorageContextManager } from '@opentelemetry/context-async-hooks'
 import { afterAll, beforeAll, expect, it, vi } from 'vitest'
 import type { IIIClient } from '../src/types'
-import { engineHttpUrl, engineWsUrl, sleep, uniqueWorkerName } from './utils'
+import { engineHttpUrl, engineWsUrl, execute, uniqueWorkerName } from './utils'
 
 // The setup's worker has a tracer. A fresh SDK copy has none.
 vi.resetModules()
@@ -30,6 +30,10 @@ afterAll(async () => {
 })
 
 it('continues overlapping app traces through the engine to a second worker', async () => {
+  let firstEntered!: () => void
+  const firstRunning = new Promise<void>((resolve) => {
+    firstEntered = resolve
+  })
   let secondAnswered!: () => void
   const secondDone = new Promise<void>((resolve) => {
     secondAnswered = resolve
@@ -41,11 +45,19 @@ it('continues overlapping app traces through the engine to a second worker', asy
   })
   const submit = relay.registerFunction('test::trace::submit', async (req: HttpRequest): Promise<HttpResponse> => {
     const { name } = req.body as { name: string }
-    if (name === 'first') await secondDone
+    if (name === 'first') {
+      firstEntered()
+      await secondDone
+    }
     return { status_code: 200, body: await relay.call({ function_id: 'test::trace::target', payload: name }) }
   })
-  relay.observe({ function_id: 'http::on-request', args: { method: 'POST', path: '/test/trace' } }, submit.id)
-  await sleep(500)
+  const route = relay.observe(
+    { function_id: 'http::on-request', args: { method: 'POST', path: '/test/trace' } },
+    submit.id,
+  )
+  await route.ready()
+  // The target registers on its own connection.
+  await execute(() => relay.call({ function_id: 'test::trace::target', payload: 'ready' }))
 
   const send = async (name: string, { traceId, flags }: typeof first) => {
     const response = await fetch(`${engineHttpUrl}/test/trace`, {
@@ -56,6 +68,7 @@ it('continues overlapping app traces through the engine to a second worker', asy
     return response.json()
   }
   const slow = send('first', first)
+  await firstRunning
   const fast = await send('second', second)
   secondAnswered()
 
